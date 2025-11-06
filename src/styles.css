@@ -1,0 +1,6 @@
+@import "tailwindcss";
+
+@theme{
+    --color-customdark: #181818;
+    --color-font: #fefefe;
+}
