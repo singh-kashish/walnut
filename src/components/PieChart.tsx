@@ -1,10 +1,11 @@
-// components/TwoLevelPieChart.tsx
-import React, { useEffect, useMemo, useState } from "react";
-import { Pie, PieChart } from "recharts";
+import { useEffect, useMemo, useState } from "react";
+import { Pie, PieChart, Cell, ResponsiveContainer } from "recharts";
 import { supabase } from "../utils/supabase";
 import { Input } from "./ui/Input";
 
-type Segment = { name: string; value: number };
+type Segment = { name: string; value: number;ty:string };
+type OuterSegment = { name: string; value: number; group: string; ty: string };
+
 type ChartPrefRow = {
   email: string;
   sad_path_segments: Segment[];
@@ -36,46 +37,118 @@ async function updatePrefByEmail(email: string, sad_path_segments: Segment[]) {
 }
 
 const defaultData: Segment[] = [
-  { name: "Verbal Aggression", value: 400 },
-  { name: "Group B", value: 300 },
-  { name: "Group C", value: 300 },
-  { name: "Group D", value: 200 },
+  { name: "Customer Hostility", value: 20, ty:"inner"  },
+  { name: "Caller Identification", value: 40, ty:"inner" },
+  { name: "Unsupported Language", value: 40, ty:"inner" },
 ];
 
-const data02: Segment[] = [
-  { name: "A1", value: 100 },
-  { name: "A2", value: 300 },
-  { name: "B1", value: 100 },
-  { name: "B2", value: 80 },
-  { name: "B3", value: 40 },
-  { name: "B4", value: 30 },
-  { name: "B5", value: 50 },
-  { name: "C1", value: 100 },
-  { name: "C2", value: 200 },
-  { name: "D1", value: 150 },
-  { name: "D2", value: 50 },
+const defaultOuter: OuterSegment[] = [
+  { name: "Verbal Aggression", value: 20, group: "Customer Hostility", ty:"outer" },
+  { name: "Assistant didn't speack French", value: 30, group: "Unsupported Language", ty:"outer"  },
+  { name: "Assistant didn't speack Spanish", value: 10, group: "Unsupported Language", ty:"outer"  },
+  { name: "Incorrect caller identity", value: 25, group: "Caller Identification", ty:"outer"  },
+  { name: "User refused to confirm identity", value: 15, group: "Caller Identification", ty:"outer"  },
 ];
 
+/* Conservative email validation */
+function isValidEmail(input: string): boolean {
+  const e = input.trim();
+  if (!e || e.includes(" ")) return false;
+  const basic = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  if (!basic.test(e)) return false;
+  const [, domain] = e.split("@");
+  if (!domain || domain.startsWith(".") || domain.endsWith(".") || domain.includes("..")) return false;
+  return true;
+}
+
+/* Deterministic color per group name */
+function colorForKey(key: string): string {
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+  const hue = hash % 360;
+  return `hsl(${hue}deg 60% 50%)`;
+}
+
+/* Geometry helper */
+function polarPoint(cx: number, cy: number, angleDeg: number, radius: number) {
+  const RADIAN = Math.PI / 180;
+  const a = -angleDeg * RADIAN; // invert for screen coords
+  return {
+    x: cx + Math.cos(a) * radius,
+    y: cy + Math.sin(a) * radius,
+  };
+}
+
+/* Inner: solid straight leader line, bold label */
+function renderInnerOutsideLabel(props: any) {
+  const { cx, cy, midAngle, outerRadius, value, name, fill,ty } = props;
+  const start = polarPoint(cx, cy, midAngle, outerRadius);
+  const end = polarPoint(cx, cy, midAngle, outerRadius + 112); // longer so labels clear the donut
+  const isLeft = end.x < cx;
+  const textX = end.x + (isLeft ? -10 : 10);
+  const textY = end.y;
+
+  return (
+    <g>
+      <line x1={start.x} y1={start.y} x2={end.x} y2={end.y} stroke={fill} strokeWidth={ty==="inner"?5:1} />
+      <text
+        x={textX}
+        y={textY}
+        textAnchor={isLeft ? "end" : "start"}
+        dominantBaseline="middle"
+        fontSize={ty==="inner"?16:12}
+        fontWeight={ty==="inner"?800:400}
+        fill={ty==="inner"?"#FFFFFF":"#c72222"}
+      >
+        {name}
+      </text>
+    </g>
+  );
+}
+
+/* --- Component --- */
 export default function TwoLevelPieChart({ isAnimationActive = true }: { isAnimationActive?: boolean }) {
   const [email, setEmail] = useState<string>("");
+  const [emailError, setEmailError] = useState<string | null>(null);
+
   const [localSegments, setLocalSegments] = useState<Segment[]>(defaultData);
-  const [savedSegments, setSavedSegments] = useState<Segment[] | null>(null); // null = unknown/not fetched yet; [] = no saved row
+  const [outerSegments, setOuterSegments] = useState<OuterSegment[]>(defaultOuter);
+
+  const [savedSegments, setSavedSegments] = useState<Segment[] | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
-  // Fetch saved preferences when email changes
+  const groupColorMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const seg of localSegments) map.set(seg.name, colorForKey(seg.name));
+    return map;
+  }, [localSegments]);
+
+  const handleEmailChange = (value: string) => {
+    setEmail(value);
+    const trimmed = value.trim();
+    if (!trimmed) {
+      setEmailError(null);
+    } else if (!isValidEmail(trimmed)) {
+      setEmailError("Please enter a valid email address (e.g., name@example.com).");
+    } else {
+      setEmailError(null);
+    }
+  };
+
   useEffect(() => {
     const run = async () => {
       setErrorMsg(null);
       setInfoMsg(null);
-      if (!email || email.trim().length === 0) {
+      const trimmed = email.trim();
+      if (!trimmed || emailError) {
         setSavedSegments(null);
         return;
       }
       setLoading(true);
-      const { data, error } = await fetchByEmail(email.trim());
+      const { data, error } = await fetchByEmail(trimmed);
       setLoading(false);
 
       if (error) {
@@ -87,27 +160,22 @@ export default function TwoLevelPieChart({ isAnimationActive = true }: { isAnima
       const row = data && data.length > 0 ? data[0] : null;
       if (row && Array.isArray(row.sad_path_segments)) {
         setSavedSegments(row.sad_path_segments);
-        // Optionally set localSegments to saved on load:
         setLocalSegments(row.sad_path_segments);
         setInfoMsg("Loaded saved values for this email.");
       } else {
-        setSavedSegments([]); // explicit: no row exists
+        setSavedSegments([]);
         setInfoMsg("No saved values found. You can create new ones.");
-        // keep localSegments as-is (defaultData)
       }
     };
     run();
-  }, [email]);
+  }, [email, emailError]);
 
-  const isKnownEmail = useMemo(() => {
-    // known if we fetched and found a row (savedSegments not null and not empty)
-    return savedSegments !== null && savedSegments.length > 0;
-  }, [savedSegments]);
+  const isKnownEmail = useMemo(() => savedSegments !== null && savedSegments.length > 0, [savedSegments]);
 
   const handleSegmentChange = (idx: number, nextValue: number) => {
     setLocalSegments((prev) => {
       const next = [...prev];
-      next[idx] = { name: next[idx].name, value: nextValue };
+      next[idx] = { name: next[idx].name, value: nextValue, ty:next[idx].ty };
       return next;
     });
   };
@@ -120,17 +188,19 @@ export default function TwoLevelPieChart({ isAnimationActive = true }: { isAnima
     try {
       const cleanEmail = email.trim();
       if (!cleanEmail) {
-        setErrorMsg("Please enter a valid email.");
+        setEmailError("Email is required.");
+        setSubmitting(false);
+        return;
+      }
+      if (!isValidEmail(cleanEmail)) {
+        setEmailError("Please enter a valid email address (e.g., name@example.com).");
         setSubmitting(false);
         return;
       }
 
-      // If existing row → confirm before updating
       if (isKnownEmail && savedSegments) {
-        // Build readable diff message
         const prevList = savedSegments.map((s) => `${s.name}: ${s.value}`).join(", ");
         const nextList = localSegments.map((s) => `${s.name}: ${s.value}`).join(", ");
-
         const confirmed = window.confirm(
           `We found existing values for ${cleanEmail}.\n\nPrevious: ${prevList}\nNew: ${nextList}\n\nAre you sure you want to update?`
         );
@@ -139,26 +209,21 @@ export default function TwoLevelPieChart({ isAnimationActive = true }: { isAnima
           setSubmitting(false);
           return;
         }
-
-        const { data, error } = await updatePrefByEmail(cleanEmail, localSegments);
-        if (error) {
-          setErrorMsg(`Update failed: ${error.message}`);
-        } else {
-          setSavedSegments(localSegments); // reflect updated saved state
+        const { error } = await updatePrefByEmail(cleanEmail, localSegments);
+        if (error) setErrorMsg(`Update failed: ${error.message}`);
+        else {
+          setSavedSegments(localSegments);
           setInfoMsg("Preferences updated successfully.");
         }
       } else {
-        // New row → insert
         const payload: ChartPrefRow = {
           email: cleanEmail,
           sad_path_segments: localSegments,
           updated_at: new Date().toISOString(),
         };
-        const { data, error } = await insertPref(payload);
-        if (error) {
-          // If insert fails due to conflict (edge case), fallback to update
-          setErrorMsg(`Insert failed: ${error.message}`);
-        } else {
+        const { error } = await insertPref(payload);
+        if (error) setErrorMsg(`Insert failed: ${error.message}`);
+        else {
           setSavedSegments(localSegments);
           setInfoMsg("Preferences saved successfully.");
         }
@@ -170,47 +235,64 @@ export default function TwoLevelPieChart({ isAnimationActive = true }: { isAnima
     }
   };
 
+  const isSubmitDisabled = submitting || email.trim().length === 0 || !!emailError;
+
   return (
     <>
-      <PieChart
-        style={{ width: "100%", height: "100%", maxWidth: "500px", maxHeight: "80vh", aspectRatio: 1 }}
-        responsive
-      >
-        <Pie
-          data={localSegments}
-          dataKey="value"
-          cx="50%"
-          cy="50%"
-          innerRadius="20%"
-          fill="#8884d8"
-          label
-          isAnimationActive={isAnimationActive}
-        />
-        <Pie
-          data={data02}
-          dataKey="value"
-          cx="50%"
-          cy="50%"
-          innerRadius="60%"
-          outerRadius="80%"
-          fill="#82ca9d"
-          label
-          isAnimationActive={isAnimationActive}
-        />
-      </PieChart>
+      <div className="relative w-full py-10" >
+        <ResponsiveContainer width="100%" height={880}>
+          <PieChart margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
+            {/* Inner ring: custom solid labels */}
+            <Pie
+              data={localSegments}
+              dataKey="value"
+              cx="50%"
+              cy="50%"
+              innerRadius="20%"
+              outerRadius="55%"
+              isAnimationActive={isAnimationActive}
+              label={renderInnerOutsideLabel}
+              labelLine={true}
+            >
+              {localSegments.map((seg) => (
+                <Cell key={`inner-${seg.name}`} fill={groupColorMap.get(seg.name) ?? "#8884d8"} />
+              ))}
+            </Pie>
 
-      <div className="z-20 bg-amber-50 w-full p-4 flex flex-col gap-3 rounded-lg">
+            {/* Outer ring: Recharts-built labels */}
+            <Pie
+              data={outerSegments}
+              dataKey="value"
+              cx="50%"
+              cy="50%"
+              innerRadius="55%"
+              outerRadius="80%"
+              isAnimationActive={isAnimationActive}
+              label={renderInnerOutsideLabel}
+              labelLine={true}
+            >
+              {outerSegments.map((seg) => (
+                <Cell key={`outer-${seg.name}`} fill={groupColorMap.get(seg.group) ?? "#82ca9d"} />
+              ))}
+            </Pie>
+          </PieChart>
+        </ResponsiveContainer>
+      </div>
+
+      <div className="z-20 mt-2 w-full p-4 flex flex-col gap-3 rounded-lg bg-gray-200">
         <div className="flex items-center gap-2">
           <Input
             type="email"
             placeholder="Email to load/update pie values"
             value={email}
-            onChange={(e) => setEmail(e.target.value)}
+            onChange={(e) => handleEmailChange(e.target.value)}
+            aria-invalid={!!emailError}
           />
           {loading && <span className="text-sm text-gray-600">Loading…</span>}
         </div>
 
-        {/* Saved values preview */}
+        {emailError && <div className="text-red-600 text-xs mt-1">{emailError}</div>}
+
         {savedSegments !== null && (
           <div className="bg-white/60 rounded-md p-3">
             <div className="font-semibold text-sm mb-2">
@@ -223,14 +305,11 @@ export default function TwoLevelPieChart({ isAnimationActive = true }: { isAnima
                 ))}
               </ul>
             ) : (
-              <div className="text-sm text-gray-700">
-                We’ll create a new record when you click Submit.
-              </div>
+              <div className="text-sm text-gray-700">We’ll create a new record when you click Submit.</div>
             )}
           </div>
         )}
 
-        {/* Editable inputs bound to local state */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {localSegments.map(({ name }, idx) => (
             <div className="flex items-center gap-2" key={`edit-${name}`}>
@@ -247,15 +326,13 @@ export default function TwoLevelPieChart({ isAnimationActive = true }: { isAnima
           ))}
         </div>
 
-        {/* Messages */}
         {errorMsg && <div className="text-red-600 text-sm">{errorMsg}</div>}
         {infoMsg && <div className="text-green-700 text-sm">{infoMsg}</div>}
 
-        {/* Actions */}
         <div className="flex items-center gap-3 mt-2">
           <button
-            className="border-2 bg-green-300 px-6 py-2 rounded-lg"
-            disabled={submitting || email.trim().length === 0}
+            className="border-2 bg-green-300 px-6 py-2 rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
+            disabled={isSubmitDisabled}
             onClick={submit}
           >
             {submitting ? "Submitting…" : "Submit"}
@@ -263,12 +340,12 @@ export default function TwoLevelPieChart({ isAnimationActive = true }: { isAnima
           <button
             className="border px-4 py-2 rounded-lg bg-white"
             onClick={() => {
-              // Reset local to saved or default
               if (isKnownEmail && savedSegments) {
                 setLocalSegments(savedSegments);
               } else {
                 setLocalSegments(defaultData);
               }
+              setOuterSegments(defaultOuter);
               setInfoMsg("Values reset.");
               setErrorMsg(null);
             }}
