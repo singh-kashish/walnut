@@ -81,7 +81,7 @@ function polarPoint(cx: number, cy: number, angleDeg: number, radius: number) {
 
 /* Inner: solid straight leader line, bold label */
 function renderInnerOutsideLabel(props: any) {
-  const { cx, cy, midAngle, outerRadius, value, name, fill,ty } = props;
+  const { cx, cy, midAngle, outerRadius, name, fill,ty } = props;
   const start = polarPoint(cx, cy, midAngle, outerRadius);
   const end = polarPoint(cx, cy, midAngle, outerRadius + 112); // longer so labels clear the donut
   const isLeft = end.x < cx;
