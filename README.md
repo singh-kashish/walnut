@@ -1,5 +1,6 @@
+#Dwployment URL -> https://singh-kashish.github.io/walnut/
 # React + TypeScript + Vite
-
+# To run on Local -> npm i(install dependencies) -> node run dev(To start development Server), npm run build (To build code for PROD).
 This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
 
 Currently, two official plugins are available:
